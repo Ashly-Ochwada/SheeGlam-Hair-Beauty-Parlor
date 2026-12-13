@@ -1,0 +1,6 @@
+{
+  "name": "SheeGlam Hair & Beauty Parlour",
+  "description": "Book hairstyling, braids, nails, cluster lashes, waxing, massages, dreadlocks, facials, and makeup at SheeGlam Hair & Beauty Parlour in Roysambu, Nairobi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

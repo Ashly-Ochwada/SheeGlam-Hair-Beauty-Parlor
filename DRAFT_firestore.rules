@@ -1,0 +1,321 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'ashlywochwada@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Entity Validation Helpers ---
+    function isValidService(data, serviceId) {
+      return data.keys().hasAll([
+          'id', 'slug', 'code', 'name', 'tagline', 'description',
+          'coverImage', 'isActive', 'displayOrder', 'treatments'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'slug', 'code', 'name', 'tagline', 'description',
+          'coverImage', 'isActive', 'displayOrder', 'defaultDurationMinutes', 'treatments', 'updatedAt'
+        ]) &&
+        data.id == serviceId &&
+        isValidId(data.id) &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 64 && data.slug.matches('^[a-z0-9\\-]+$') &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 8 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.tagline is string && data.tagline.size() <= 160 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.coverImage is string && data.coverImage.size() <= 500 &&
+        data.isActive is bool &&
+        (data.displayOrder is int || data.displayOrder is float) &&
+        (!data.keys().hasAny(['defaultDurationMinutes']) || ((data.defaultDurationMinutes is int || data.defaultDurationMinutes is float) && data.defaultDurationMinutes >= 15 && data.defaultDurationMinutes <= 480)) &&
+        data.treatments is list && data.treatments.size() <= 40 &&
+        (data.treatments.size() == 0 || data.treatments[0] is map);
+    }
+
+    function isValidStaff(data, staffId) {
+      return data.keys().hasAll(['id', 'name', 'role', 'specialties', 'bio', 'avatarUrl', 'isActive']) &&
+        data.keys().hasOnly(['id', 'name', 'role', 'specialties', 'bio', 'avatarUrl', 'isActive', 'updatedAt']) &&
+        data.id == staffId &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.role is string && data.role.size() >= 2 && data.role.size() <= 80 &&
+        data.specialties is list && data.specialties.size() <= 10 &&
+        (data.specialties.size() == 0 || data.specialties[0] is string) &&
+        data.bio is string && data.bio.size() <= 400 &&
+        data.avatarUrl is string && data.avatarUrl.size() <= 500 &&
+        data.isActive is bool;
+    }
+
+    function isValidGalleryItem(data, itemId) {
+      return data.keys().hasAll(['id', 'title', 'category', 'imageUrl', 'isPlaceholder', 'featured']) &&
+        data.keys().hasOnly([
+          'id', 'title', 'category', 'imageUrl', 'beforeImageUrl',
+          'caption', 'isPlaceholder', 'featured', 'createdAt'
+        ]) &&
+        data.id == itemId &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.category in [
+          'Hairstyles', 'Braids', 'Hair installations', 'Dreadlocks',
+          'Nail designs', 'Pedicures', 'Cluster lashes', 'Individual lashes',
+          'Makeup', 'Facials', 'Waxing', 'Massage'
+        ] &&
+        data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 1000 &&
+        (!data.keys().hasAny(['beforeImageUrl']) || (data.beforeImageUrl is string && data.beforeImageUrl.size() <= 1000)) &&
+        (!data.keys().hasAny(['caption']) || (data.caption is string && data.caption.size() <= 300)) &&
+        data.isPlaceholder is bool &&
+        data.featured is bool;
+    }
+
+    function isValidSalonSettings(data) {
+      return data.keys().hasAll(['workingHours', 'slotIntervalMinutes', 'blockedDates', 'promoActive']) &&
+        data.keys().hasOnly([
+          'workingHours', 'slotIntervalMinutes', 'defaultAppointmentDurationMinutes', 'timezone',
+          'blockedDates', 'promoTitle', 'promoText', 'promoActive',
+          'whatsappNumber', 'phoneDisplay', 'address',
+          'instagramUrl', 'tiktokUrl', 'facebookUrl',
+          'requireManualApproval', 'bookingConfirmationNotice',
+          'googleCalendarId', 'googleCalendarName', 'autoSyncGoogleCalendar',
+          'updatedAt'
+        ]) &&
+        data.workingHours is map &&
+        (data.slotIntervalMinutes is int || data.slotIntervalMinutes is float) &&
+        data.slotIntervalMinutes >= 15 && data.slotIntervalMinutes <= 120 &&
+        (!data.keys().hasAny(['defaultAppointmentDurationMinutes']) || ((data.defaultAppointmentDurationMinutes is int || data.defaultAppointmentDurationMinutes is float) && data.defaultAppointmentDurationMinutes >= 15 && data.defaultAppointmentDurationMinutes <= 480)) &&
+        (!data.keys().hasAny(['timezone']) || (data.timezone is string && data.timezone.size() <= 40)) &&
+        data.blockedDates is list && data.blockedDates.size() <= 120 &&
+        (data.blockedDates.size() == 0 || data.blockedDates[0] is string) &&
+        data.promoActive is bool &&
+        (!data.keys().hasAny(['promoTitle']) || (data.promoTitle is string && data.promoTitle.size() <= 120)) &&
+        (!data.keys().hasAny(['promoText']) || (data.promoText is string && data.promoText.size() <= 300)) &&
+        (!data.keys().hasAny(['whatsappNumber']) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 20)) &&
+        (!data.keys().hasAny(['phoneDisplay']) || (data.phoneDisplay is string && data.phoneDisplay.size() <= 30)) &&
+        (!data.keys().hasAny(['address']) || (data.address is string && data.address.size() <= 200)) &&
+        (!data.keys().hasAny(['instagramUrl']) || (data.instagramUrl is string && data.instagramUrl.size() <= 300)) &&
+        (!data.keys().hasAny(['tiktokUrl']) || (data.tiktokUrl is string && data.tiktokUrl.size() <= 300)) &&
+        (!data.keys().hasAny(['facebookUrl']) || (data.facebookUrl is string && data.facebookUrl.size() <= 300)) &&
+        (!data.keys().hasAny(['requireManualApproval']) || data.requireManualApproval is bool) &&
+        (!data.keys().hasAny(['bookingConfirmationNotice']) || (data.bookingConfirmationNotice is string && data.bookingConfirmationNotice.size() <= 400)) &&
+        (!data.keys().hasAny(['googleCalendarId']) || (data.googleCalendarId is string && data.googleCalendarId.size() <= 256)) &&
+        (!data.keys().hasAny(['googleCalendarName']) || (data.googleCalendarName is string && data.googleCalendarName.size() <= 120)) &&
+        (!data.keys().hasAny(['autoSyncGoogleCalendar']) || data.autoSyncGoogleCalendar is bool);
+    }
+
+    function isValidBooking(data, bookingId) {
+      return data.keys().hasAll([
+          'id', 'referenceCode', 'serviceId', 'serviceName', 'treatmentSummary',
+          'priceDisplay', 'serviceDetails', 'appointmentDate', 'appointmentTime',
+          'preferredStaffId', 'preferredStaffName', 'customerName', 'customerPhone',
+          'status', 'slotId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'referenceCode', 'serviceId', 'serviceName', 'treatmentSummary',
+          'estimatedPriceKes', 'priceDisplay', 'serviceDetails', 'referenceImageUrl',
+          'appointmentDate', 'appointmentTime', 'durationMinutes', 'endTime', 'timezone',
+          'preferredStaffId', 'preferredStaffName',
+          'assignedStaffId', 'assignedStaffName', 'customerName', 'customerPhone',
+          'customerEmail', 'notes', 'status', 'adminNotes', 'slotId', 'slotIds',
+          'googleCalendarEventId', 'googleCalendarId', 'googleCalendarSyncedAt', 'googleCalendarSyncError',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == bookingId &&
+        isValidId(data.id) &&
+        data.referenceCode is string && data.referenceCode.size() >= 6 && data.referenceCode.size() <= 16 &&
+        data.referenceCode.matches('^SG-[A-Z0-9]{6,10}$') &&
+        isValidId(data.serviceId) && data.serviceId.size() <= 64 &&
+        data.serviceName is string && data.serviceName.size() >= 2 && data.serviceName.size() <= 80 &&
+        data.treatmentSummary is string && data.treatmentSummary.size() >= 2 && data.treatmentSummary.size() <= 300 &&
+        (!data.keys().hasAny(['estimatedPriceKes']) || data.estimatedPriceKes == null || ((data.estimatedPriceKes is int || data.estimatedPriceKes is float) && data.estimatedPriceKes >= 0)) &&
+        data.priceDisplay is string && data.priceDisplay.size() >= 1 && data.priceDisplay.size() <= 80 &&
+        data.serviceDetails is map &&
+        (!data.keys().hasAny(['referenceImageUrl']) || (data.referenceImageUrl is string && data.referenceImageUrl.size() <= 1200)) &&
+        data.appointmentDate is string && data.appointmentDate.size() == 10 && data.appointmentDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.appointmentTime is string && data.appointmentTime.size() == 5 && data.appointmentTime.matches('^[0-9]{2}:[0-9]{2}$') &&
+        (!data.keys().hasAny(['durationMinutes']) || ((data.durationMinutes is int || data.durationMinutes is float) && data.durationMinutes >= 15 && data.durationMinutes <= 480)) &&
+        (!data.keys().hasAny(['endTime']) || (data.endTime is string && data.endTime.size() == 5 && data.endTime.matches('^[0-9]{2}:[0-9]{2}$'))) &&
+        (!data.keys().hasAny(['timezone']) || (data.timezone is string && data.timezone.size() <= 40)) &&
+        isValidId(data.preferredStaffId) && data.preferredStaffId.size() <= 64 &&
+        data.preferredStaffName is string && data.preferredStaffName.size() >= 2 && data.preferredStaffName.size() <= 80 &&
+        (!data.keys().hasAny(['assignedStaffId']) || (data.assignedStaffId is string && data.assignedStaffId.size() <= 64)) &&
+        (!data.keys().hasAny(['assignedStaffName']) || (data.assignedStaffName is string && data.assignedStaffName.size() <= 80)) &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100 &&
+        data.customerPhone is string && data.customerPhone.size() >= 7 && data.customerPhone.size() <= 20 &&
+        data.customerPhone.matches('^[0-9+\\-\\s()]{7,20}$') &&
+        (!data.keys().hasAny(['customerEmail']) || (data.customerEmail is string && data.customerEmail.size() <= 120)) &&
+        (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 600)) &&
+        data.status in ['Pending', 'Confirmed', 'Completed', 'Cancelled', 'Rejected'] &&
+        (!data.keys().hasAny(['adminNotes']) || (data.adminNotes is string && data.adminNotes.size() <= 600)) &&
+        data.slotId is string && data.slotId.size() <= 120 &&
+        (!data.keys().hasAny(['slotIds']) || (data.slotIds is list && data.slotIds.size() <= 8)) &&
+        (!data.keys().hasAny(['googleCalendarEventId']) || (data.googleCalendarEventId is string && data.googleCalendarEventId.size() <= 256)) &&
+        (!data.keys().hasAny(['googleCalendarId']) || (data.googleCalendarId is string && data.googleCalendarId.size() <= 256)) &&
+        (!data.keys().hasAny(['googleCalendarSyncedAt']) || (data.googleCalendarSyncedAt is string && data.googleCalendarSyncedAt.size() <= 64)) &&
+        (!data.keys().hasAny(['googleCalendarSyncError']) || (data.googleCalendarSyncError is string && data.googleCalendarSyncError.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAvailabilitySlot(data, slotId) {
+      return data.keys().hasAll(['id', 'date', 'time', 'staffId', 'bookingId', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'date', 'time', 'staffId', 'bookingId', 'status', 'createdAt']) &&
+        data.id == slotId &&
+        isValidId(data.id) &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.time is string && data.time.size() == 5 && data.time.matches('^[0-9]{2}:[0-9]{2}$') &&
+        isValidId(data.staffId) && data.staffId.size() <= 64 &&
+        isValidId(data.bookingId) && data.bookingId.size() <= 64 &&
+        data.status in ['Pending', 'Reserved'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminUser(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'addedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'name', 'addedBy', 'createdAt']) &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Connection test doc
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // Services catalog (public read, admin write)
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId);
+      allow list: if isAdmin() || (request.query.limit != null && request.query.limit <= 100);
+      allow create: if isAdmin() && isValidId(serviceId) && isValidService(incoming(), serviceId);
+      allow update: if isAdmin() && isValidId(serviceId) && isValidService(incoming(), serviceId) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(serviceId);
+    }
+
+    // Staff profiles (public read, admin write)
+    match /staff/{staffId} {
+      allow get: if isValidId(staffId);
+      allow list: if isAdmin() || (request.query.limit != null && request.query.limit <= 100);
+      allow create: if isAdmin() && isValidId(staffId) && isValidStaff(incoming(), staffId);
+      allow update: if isAdmin() && isValidId(staffId) && isValidStaff(incoming(), staffId) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    // Gallery portfolio (public read, admin write)
+    match /gallery/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if isAdmin() || (request.query.limit != null && request.query.limit <= 100);
+      allow create: if isAdmin() && isValidId(itemId) && isValidGalleryItem(incoming(), itemId);
+      allow update: if isAdmin() && isValidId(itemId) && isValidGalleryItem(incoming(), itemId) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // Salon settings (public get on 'config', admin write)
+    match /salonSettings/{settingId} {
+      allow get: if settingId == 'config';
+      allow list: if isAdmin();
+      allow create: if isAdmin() && settingId == 'config' && isValidSalonSettings(incoming());
+      allow update: if isAdmin() && settingId == 'config' && isValidSalonSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Bookings (PII isolated: public create-only with status Pending, admin full access)
+    match /bookings/{bookingId} {
+      allow get: if isAdmin() && isValidId(bookingId);
+      allow list: if isAdmin();
+      allow create: if isValidId(bookingId) &&
+        isValidBooking(incoming(), bookingId) &&
+        incoming().status == 'Pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        !incoming().keys().hasAny([
+          'adminNotes', 'assignedStaffId', 'assignedStaffName',
+          'googleCalendarEventId', 'googleCalendarId', 'googleCalendarSyncedAt', 'googleCalendarSyncError'
+        ]) &&
+        incoming().keys().hasAll(['slotIds']) &&
+        incoming().slotIds is list &&
+        incoming().slotIds.size() >= 1 &&
+        incoming().slotIds.size() <= 8 &&
+        incoming().slotId != '' &&
+        incoming().slotId == incoming().slotIds[0] &&
+        existsAfter(/databases/$(database)/documents/availabilitySlots/$(incoming().slotId));
+      allow update: if isAdmin() &&
+        isValidId(bookingId) &&
+        isValidBooking(incoming(), bookingId) &&
+        incoming().id == existing().id &&
+        incoming().referenceCode == existing().referenceCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(bookingId);
+    }
+
+    // Availability slots (zero PII, prevents double-booking)
+    match /availabilitySlots/{slotId} {
+      allow get: if isValidId(slotId);
+      allow list: if isAdmin() || (request.query.limit != null && request.query.limit <= 250);
+      allow create: if isValidId(slotId) &&
+        isValidAvailabilitySlot(incoming(), slotId) &&
+        incoming().createdAt == request.time &&
+        !exists(/databases/$(database)/documents/availabilitySlots/$(slotId)) &&
+        (
+          (
+            incoming().status == 'Pending' &&
+            existsAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)) &&
+            slotId in getAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.slotIds
+          ) ||
+          isAdmin()
+        );
+      allow update: if isAdmin() &&
+        isValidId(slotId) &&
+        isValidAvailabilitySlot(incoming(), slotId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(slotId);
+    }
+
+    // Admin registry
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(uid) && isValidAdminUser(incoming(), uid) &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(uid) && isValidAdminUser(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(uid) && request.auth.uid != uid;
+    }
+  }
+}
