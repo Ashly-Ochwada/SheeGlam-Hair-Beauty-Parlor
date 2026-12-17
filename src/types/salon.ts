@@ -181,6 +181,30 @@ export interface BookingRecord {
   googleCalendarId?: string;
   googleCalendarSyncedAt?: string;
   googleCalendarSyncError?: string;
+  confirmedAt?: unknown;
+  cancelledAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BookingTrackerRecord {
+  id: string;
+  bookingId: string;
+  referenceCode: string;
+  customerName: string;
+  serviceName: string;
+  treatmentSummary: string;
+  priceDisplay?: string;
+  appointmentDate: string;
+  appointmentTime: string;
+  durationMinutes?: number;
+  endTime?: string;
+  timezone?: string;
+  preferredStaffName: string;
+  assignedStaffName?: string;
+  status: BookingStatus;
+  confirmedAt?: unknown;
+  cancelledAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -230,35 +254,38 @@ export const NAIL_DESIGN_STYLES = [
 ] as const;
 
 export const WAXING_AREAS = [
-  'Eyebrows',
-  'Upper Lip',
+  'Under arms',
+  'Brazilian',
+  'Bikini',
+  'Tummy',
+  'Full legs',
   'Chin',
-  'Underarms',
-  'Half Arms',
-  'Full Arms',
-  'Half Legs',
-  'Full Legs',
-  'Bikini Line',
-  'Brazilian / Hollywood',
-  'Back / Shoulders',
+  'Underarms (Men)',
+  'Manzilian',
+  'Chest',
+  'Tummy (Men)',
+  'Full hands (Men)',
+  'Half hands (Men)',
+  'Full legs (Men)',
+  'Half legs (Men)',
+  'Full Vajacial Treatment',
+  'Mini Vajacial',
 ] as const;
 
 export const DREADLOCK_NEEDS = [
-  'New dreadlock installation',
-  'Retwisting',
-  'Styling',
-  'Maintenance',
-  'Repair',
+  'Artificial Dreadlock Installation',
+  'Wash & Retwisting',
+  'Loc Styling & Updos',
+  'Maintenance & Repair',
+  'Detox',
   'Other',
 ] as const;
 
 export const FACIAL_TREATMENTS = [
-  'Classic Deep Cleansing Facial',
-  'Hydrating & Glow Facial',
-  'Acne & Blemish Clarifying Facial',
-  'Brightening Vitamin C Facial',
-  'Gentleman’s Refreshing Facial',
-  'Custom Skin Consultation',
+  'Facial',
+  'Facial (Garnier)',
+  'Facial (CeraVe)',
+  'Deep Cleansing Facial',
 ] as const;
 
 export const HERO_IMAGE_PATH = '/images/hero_editorial_beauty_1797110652945.jpg';

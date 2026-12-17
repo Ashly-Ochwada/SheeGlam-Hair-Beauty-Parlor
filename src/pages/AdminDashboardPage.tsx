@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
+  BellRing,
   Calendar as CalendarIcon,
   CheckCircle2,
   Clock,
@@ -13,6 +15,8 @@ import {
   ShieldCheck,
   Trash2,
   Users,
+  Volume2,
+  VolumeX,
   XCircle,
 } from 'lucide-react';
 import { PageMeta } from '../components/PageMeta';
@@ -30,6 +34,7 @@ import {
   saveSalonSettingsAsAdmin,
   saveServiceAsAdmin,
   saveStaffAsAdmin,
+  subscribeToAdminBookings,
   updateBookingStatusAsAdmin,
   validateExternalImageUrl,
 } from '../lib/salonService';
@@ -45,6 +50,7 @@ import {
   addDaysIso,
   computeEndTime,
   formatDurationLabel,
+  formatTimestampNairobi,
   getNairobiNow,
   timeToMinutes,
 } from '../lib/timeUtils';
@@ -120,6 +126,13 @@ export function AdminDashboardPage() {
     calendarConnecting,
     connectGoogleCalendar,
     disconnectGoogleCalendar,
+    pendingBookingsCount,
+    latestNewBooking,
+    dismissNewBookingAlert,
+    browserNotifyPermission,
+    requestBrowserNotifications,
+    soundAlertsEnabled,
+    toggleSoundAlerts,
   } = useSalon();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('bookings');
@@ -225,7 +238,8 @@ export function AdminDashboardPage() {
       const res = await fetch('/api/notifications/status', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.ok) {
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
         setIntegrationStatus(await res.json());
       }
     } catch {
@@ -234,11 +248,34 @@ export function AdminDashboardPage() {
   }, [isAdmin]);
 
   useEffect(() => {
-    if (authReady && isAdmin) {
-      void loadBookings();
-      void loadIntegrationStatus();
+    if (!authReady || !isAdmin) return;
+    setLoadingBookings(true);
+    setBookingsError(null);
+    const unsubscribe = subscribeToAdminBookings(
+      (list) => {
+        setBookings(list);
+        setLoadingBookings(false);
+        setBookingsError(null);
+      },
+      (err) => {
+        setBookingsError(err.message || 'Unable to sync bookings in real time.');
+        setLoadingBookings(false);
+      }
+    );
+    void loadIntegrationStatus();
+    return () => {
+      unsubscribe();
+    };
+  }, [authReady, isAdmin, loadIntegrationStatus]);
+
+  // Keep open Booking Inspector synchronized with real-time updates
+  useEffect(() => {
+    if (!selectedBooking) return;
+    const latest = bookings.find((b) => b.id === selectedBooking.id);
+    if (latest && latest !== selectedBooking) {
+      setSelectedBooking(latest);
     }
-  }, [authReady, isAdmin, loadBookings, loadIntegrationStatus]);
+  }, [bookings, selectedBooking]);
 
   const todayIso = useMemo(() => getNairobiNow().dateIso, []);
 
@@ -486,7 +523,7 @@ export function AdminDashboardPage() {
   };
 
   const handleBookingUpdate = async (nextStatus: BookingStatus) => {
-    if (!selectedBooking) return;
+    if (!selectedBooking || savingBooking) return;
     const assignedMember = staff.find((s) => s.id === assignedStaffId);
     const assignedName =
       assignedStaffId === 'any'
@@ -778,7 +815,46 @@ export function AdminDashboardPage() {
               Authenticated as <span className="text-white font-mono">{user.email}</span>
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {browserNotifyPermission !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={() => {
+                  void requestBrowserNotifications();
+                }}
+                className={`inline-flex items-center gap-2 px-3.5 py-2.5 border text-xs font-semibold uppercase tracking-wider transition-colors ${
+                  browserNotifyPermission === 'granted'
+                    ? 'border-emerald-400/50 bg-emerald-950/60 text-emerald-200'
+                    : 'border-white/20 hover:border-[#FF2D7A] text-white'
+                }`}
+              >
+                {browserNotifyPermission === 'granted' ? (
+                  <BellRing className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
+                ) : (
+                  <Bell className="w-3.5 h-3.5 text-[#FF2D7A]" aria-hidden="true" />
+                )}
+                <span>
+                  {browserNotifyPermission === 'granted'
+                    ? 'Browser Alerts On'
+                    : browserNotifyPermission === 'denied'
+                    ? 'Alerts Blocked in Browser'
+                    : 'Enable Browser Alerts'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={toggleSoundAlerts}
+              aria-label={soundAlertsEnabled ? 'Mute booking chime' : 'Enable booking chime'}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 border border-white/20 hover:border-[#D4AF37] text-white text-xs font-semibold uppercase tracking-wider transition-colors"
+            >
+              {soundAlertsEnabled ? (
+                <Volume2 className="w-3.5 h-3.5 text-[#D4AF37]" aria-hidden="true" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5 text-neutral-400" aria-hidden="true" />
+              )}
+              <span>{soundAlertsEnabled ? 'Chime On' : 'Muted'}</span>
+            </button>
             {!fromDatabase && (
               <button
                 type="button"
@@ -841,6 +917,64 @@ export function AdminDashboardPage() {
       </section>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+        {latestNewBooking && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mb-6 p-5 bg-[#080808] text-white border-2 border-[#FF2D7A] flex flex-col md:flex-row md:items-center justify-between gap-4"
+          >
+            <div className="space-y-1">
+              <p className="inline-flex items-center gap-2 text-xs uppercase tracking-[0.18em] font-semibold text-[#FF2D7A]">
+                <BellRing className="w-4 h-4" aria-hidden="true" />
+                <span>New Booking Request Received · {latestNewBooking.referenceCode}</span>
+              </p>
+              <p className="text-sm sm:text-base font-medium text-white">
+                {latestNewBooking.customerName} ({latestNewBooking.customerPhone}) requested{' '}
+                <span className="text-[#D4AF37]">{latestNewBooking.serviceName}</span> on{' '}
+                <span className="font-mono">
+                  {latestNewBooking.appointmentDate} at {latestNewBooking.appointmentTime}
+                </span>
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('bookings');
+                  setStatusFilter('Pending');
+                  openBookingInspector(latestNewBooking);
+                  dismissNewBookingAlert();
+                }}
+                className="px-4 py-2.5 bg-[#FF2D7A] hover:bg-white hover:text-[#080808] text-white text-xs font-semibold uppercase tracking-wider transition-colors"
+              >
+                Inspect &amp; Confirm
+              </button>
+              <a
+                href={
+                  whatsappService.prepareCustomerUpdateMessage({
+                    booking: latestNewBooking,
+                    status: latestNewBooking.status,
+                    settings,
+                  }).url
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 border border-white/25 hover:border-[#D4AF37] text-white text-xs font-semibold uppercase tracking-wider transition-colors"
+              >
+                <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>WhatsApp Client</span>
+              </a>
+              <button
+                type="button"
+                onClick={dismissNewBookingAlert}
+                className="px-3 py-2.5 text-xs uppercase tracking-wider text-neutral-400 hover:text-white transition-colors"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {actionMessage && (
           <div className="mb-6 p-4 bg-[#FFF3F7] border border-[#FF2D7A] text-sm text-[#080808] flex items-center justify-between gap-4">
             <span>{actionMessage}</span>
@@ -887,7 +1021,7 @@ export function AdminDashboardPage() {
           <div className="space-y-6">
             {/* Quick Status Tabs */}
             <div className="flex flex-wrap items-center gap-2">
-              {(['All', 'Pending', 'Confirmed', 'Completed', 'Cancelled', 'Rejected'] as const).map(
+              {(['All', 'Pending', 'Confirmed', 'Cancelled', 'Completed', 'Rejected'] as const).map(
                 (st) => {
                   const count =
                     st === 'All'
@@ -1143,6 +1277,22 @@ export function AdminDashboardPage() {
                             <span className="text-neutral-600">Not synced to Google Calendar</span>
                           )}
                         </p>
+                        {Boolean(selectedBooking.confirmedAt) && (
+                          <p className="text-neutral-500">
+                            Confirmed At:{' '}
+                            <span className="font-mono text-emerald-700 font-semibold">
+                              {formatTimestampNairobi(selectedBooking.confirmedAt)}
+                            </span>
+                          </p>
+                        )}
+                        {Boolean(selectedBooking.cancelledAt) && (
+                          <p className="text-neutral-500">
+                            Cancelled At:{' '}
+                            <span className="font-mono text-neutral-700 font-semibold">
+                              {formatTimestampNairobi(selectedBooking.cancelledAt)}
+                            </span>
+                          </p>
+                        )}
                         {Object.entries(selectedBooking.serviceDetails || {}).map(([k, v]) =>
                           v && (Array.isArray(v) ? v.length > 0 : true) ? (
                             <p key={k} className="text-neutral-500">
@@ -1258,47 +1408,53 @@ export function AdminDashboardPage() {
                       <div className="grid grid-cols-2 gap-2.5">
                         <button
                           type="button"
-                          disabled={savingBooking}
+                          disabled={savingBooking || selectedBooking.status === 'Confirmed'}
                           onClick={() => handleBookingUpdate('Confirmed')}
-                          className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
+                          className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          Approve &amp; Confirm
+                          {selectedBooking.status === 'Confirmed'
+                            ? 'Confirmed'
+                            : 'Confirm Appointment'}
                         </button>
                         <button
                           type="button"
                           disabled={savingBooking}
                           onClick={() => handleBookingUpdate(selectedBooking.status)}
-                          className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-white border border-[#080808] hover:bg-[#080808] hover:text-white text-[#080808] text-xs font-semibold"
+                          className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-white border border-[#080808] hover:bg-[#080808] hover:text-white disabled:opacity-45 text-[#080808] text-xs font-semibold"
                         >
                           <CalendarIcon className="w-3.5 h-3.5" />
                           Save / Reschedule
                         </button>
                         <button
                           type="button"
-                          disabled={savingBooking}
+                          disabled={savingBooking || selectedBooking.status === 'Completed'}
                           onClick={() => handleBookingUpdate('Completed')}
-                          className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-[#080808] hover:bg-neutral-800 text-white text-xs font-semibold"
+                          className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-[#080808] hover:bg-neutral-800 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold"
                         >
                           <Clock className="w-3.5 h-3.5" />
-                          Mark Completed
+                          {selectedBooking.status === 'Completed'
+                            ? 'Completed'
+                            : 'Mark Completed'}
                         </button>
                         <button
                           type="button"
-                          disabled={savingBooking}
+                          disabled={savingBooking || selectedBooking.status === 'Rejected'}
                           onClick={() => handleBookingUpdate('Rejected')}
-                          className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-white border border-[#FF2D7A] hover:bg-[#FF2D7A] hover:text-white text-[#B80D4F] text-xs font-semibold"
+                          className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-white border border-[#FF2D7A] hover:bg-[#FF2D7A] hover:text-white disabled:opacity-45 disabled:cursor-not-allowed text-[#B80D4F] text-xs font-semibold"
                         >
                           <XCircle className="w-3.5 h-3.5" />
-                          Reject
+                          {selectedBooking.status === 'Rejected' ? 'Rejected' : 'Reject'}
                         </button>
                         <button
                           type="button"
-                          disabled={savingBooking}
+                          disabled={savingBooking || selectedBooking.status === 'Cancelled'}
                           onClick={() => handleBookingUpdate('Cancelled')}
-                          className="col-span-2 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-white border border-black/15 hover:border-[#080808] text-neutral-700 text-xs font-semibold"
+                          className="col-span-2 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 bg-white border border-black/15 hover:border-[#080808] disabled:opacity-45 disabled:cursor-not-allowed text-neutral-700 text-xs font-semibold"
                         >
-                          Cancel Appointment &amp; Release Slot
+                          {selectedBooking.status === 'Cancelled'
+                            ? 'Appointment Cancelled'
+                            : 'Cancel Appointment & Release Slot'}
                         </button>
                       </div>
 
@@ -2611,45 +2767,69 @@ export function AdminDashboardPage() {
               </div>
             </div>
 
-            {/* Spark Architecture & Messaging Channels */}
+            {/* Zero-API Built-In Notifications & Optional Channels */}
             <div className="bg-[#FFF3F7] border border-black/12 p-6 sm:p-10 space-y-6">
-              <div>
-                <h2 className="font-display text-3xl font-semibold text-[#080808] mb-2">
-                  Firebase Spark Plan &amp; Notification Channels
-                </h2>
-                <p className="text-sm text-neutral-700">
-                  Running cleanly on the <strong className="text-[#080808]">Firebase Spark (Free)</strong>{' '}
-                  plan using Firebase Authentication and Cloud Firestore with zero Firebase Storage or
-                  paid billing requirements.
-                </p>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-3xl font-semibold text-[#080808] mb-2">
+                    Zero-API Live Booking Notifications
+                  </h2>
+                  <p className="text-sm text-neutral-700">
+                    Get notified the instant a client books—no paid messaging APIs, third-party
+                    platforms, or API keys needed. Currently monitoring{' '}
+                    <strong className="font-mono text-[#FF2D7A]">{pendingBookingsCount}</strong>{' '}
+                    pending request{pendingBookingsCount === 1 ? '' : 's'} live.
+                  </p>
+                </div>
+                {browserNotifyPermission !== 'unsupported' &&
+                  browserNotifyPermission !== 'granted' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void requestBrowserNotifications();
+                      }}
+                      className="inline-flex items-center gap-2 px-5 py-3 bg-[#FF2D7A] hover:bg-[#080808] text-white text-xs font-semibold uppercase tracking-wider transition-colors shrink-0"
+                    >
+                      <Bell className="w-4 h-4" aria-hidden="true" />
+                      <span>Enable Browser Push Alerts</span>
+                    </button>
+                  )}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="p-5 bg-white border border-black/10">
-                  <p className="text-xs text-neutral-500 mb-1">WhatsApp Integration Mode</p>
+                  <p className="text-xs text-neutral-500 mb-1">Live Dashboard &amp; Sound Alerts</p>
+                  <p className="text-sm font-semibold text-emerald-700">
+                    Active Automatically (Zero Setup)
+                  </p>
+                  <p className="text-[11px] text-neutral-600 mt-1">
+                    Keep this dashboard open to receive instant pop-up banners, pending badge
+                    counts, and a sound chime ({soundAlertsEnabled ? 'Chime On' : 'Muted'}).
+                  </p>
+                </div>
+                <div className="p-5 bg-white border border-black/10">
+                  <p className="text-xs text-neutral-500 mb-1">Desktop / Mobile Browser Push</p>
                   <p className="text-sm font-semibold text-[#080808]">
-                    {integrationStatus?.whatsappApiConfigured
-                      ? 'WhatsApp Cloud API + Click-to-Chat Active'
-                      : 'Click-to-Chat (wa.me) Active · Manual Send'}
+                    {browserNotifyPermission === 'granted'
+                      ? 'Enabled & Active'
+                      : browserNotifyPermission === 'denied'
+                      ? 'Blocked in Browser Settings'
+                      : browserNotifyPermission === 'unsupported'
+                      ? 'Not Supported on This Browser'
+                      : 'Ready — Click "Enable Browser Alerts"'}
+                  </p>
+                  <p className="text-[11px] text-neutral-600 mt-1">
+                    Uses built-in browser notifications—no API keys or accounts required.
+                  </p>
+                </div>
+                <div className="p-5 bg-white border border-black/10">
+                  <p className="text-xs text-neutral-500 mb-1">WhatsApp One-Tap Handoff</p>
+                  <p className="text-sm font-semibold text-emerald-700">
+                    Click-to-Chat (wa.me) Active
                   </p>
                   <p className="text-[11px] text-neutral-500 mt-1 font-mono">
                     Business: {settings.whatsappNumber}
-                  </p>
-                </div>
-                <div className="p-5 bg-white border border-black/10">
-                  <p className="text-xs text-neutral-500 mb-1">Email Acknowledgements (Resend)</p>
-                  <p className="text-sm font-semibold text-[#080808]">
-                    {integrationStatus?.emailConfigured
-                      ? 'Configured & Active'
-                      : 'Optional · Awaiting RESEND_API_KEY & RESEND_FROM_EMAIL'}
-                  </p>
-                </div>
-                <div className="p-5 bg-white border border-black/10">
-                  <p className="text-xs text-neutral-500 mb-1">Admin Email Alerts</p>
-                  <p className="text-sm font-semibold text-[#080808]">
-                    {integrationStatus?.adminAlertEmailConfigured
-                      ? 'Configured & Active'
-                      : 'Optional · Awaiting SALON_NOTIFICATION_EMAIL'}
+                    {integrationStatus?.emailConfigured ? ' · Server Email Active' : ''}
                   </p>
                 </div>
               </div>

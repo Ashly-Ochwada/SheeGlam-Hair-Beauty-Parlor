@@ -1,20 +1,90 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  where,
+} from 'firebase/firestore';
 import {
   DEFAULT_GALLERY,
   DEFAULT_SALON_SETTINGS,
   DEFAULT_SERVICES,
   DEFAULT_STAFF,
 } from '../data/defaultSalonData';
-import { auth, BOOTSTRAPPED_ADMIN_EMAIL, db, googleProvider } from '../lib/firebase';
+import {
+  auth,
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
 import {
   authorizeGoogleCalendar,
   clearCalendarAccessToken,
   hasCalendarAccessToken,
 } from '../lib/googleCalendarService';
 import { fetchPublicCatalog } from '../lib/salonService';
-import { GalleryItem, SalonSettings, ServiceCategory, StaffMember } from '../types/salon';
+import {
+  BookingRecord,
+  GalleryItem,
+  SalonSettings,
+  ServiceCategory,
+  StaffMember,
+} from '../types/salon';
+
+const SOUND_PREF_KEY = 'sheeglam_admin_sound_alerts';
+
+function getBrowserNotificationStatus(): NotificationPermission | 'unsupported' {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  return Notification.permission;
+}
+
+function playBookingChime(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const notes = [880, 1174.66]; // Crisp A5 -> D6 chime
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + idx * 0.14 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.14);
+      osc.stop(now + idx * 0.14 + 0.38);
+    });
+
+    setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, 1000);
+  } catch {
+    // Ignore browser autoplay restrictions
+  }
+}
 
 interface SalonContextValue {
   services: ServiceCategory[];
@@ -34,6 +104,13 @@ interface SalonContextValue {
   calendarConnecting: boolean;
   connectGoogleCalendar: () => Promise<string | null>;
   disconnectGoogleCalendar: () => void;
+  pendingBookingsCount: number;
+  latestNewBooking: BookingRecord | null;
+  dismissNewBookingAlert: () => void;
+  browserNotifyPermission: NotificationPermission | 'unsupported';
+  requestBrowserNotifications: () => Promise<NotificationPermission | 'unsupported'>;
+  soundAlertsEnabled: boolean;
+  toggleSoundAlerts: () => void;
 }
 
 const SalonContext = createContext<SalonContextValue | null>(null);
@@ -54,6 +131,24 @@ export function SalonProvider({ children }: { children: React.ReactNode }) {
     hasCalendarAccessToken()
   );
   const [calendarConnecting, setCalendarConnecting] = useState(false);
+
+  const [pendingBookingsCount, setPendingBookingsCount] = useState(0);
+  const [latestNewBooking, setLatestNewBooking] = useState<BookingRecord | null>(null);
+  const [browserNotifyPermission, setBrowserNotifyPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => getBrowserNotificationStatus());
+  const [soundAlertsEnabled, setSoundAlertsEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return window.localStorage.getItem(SOUND_PREF_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const soundAlertsRef = useRef(soundAlertsEnabled);
+  useEffect(() => {
+    soundAlertsRef.current = soundAlertsEnabled;
+  }, [soundAlertsEnabled]);
 
   const refreshCatalog = useCallback(async () => {
     const data = await fetchPublicCatalog();
@@ -112,6 +207,128 @@ export function SalonProvider({ children }: { children: React.ReactNode }) {
     return unsubscribe;
   }, []);
 
+  // Zero-API real-time pending booking notifications strictly for authenticated admins
+  useEffect(() => {
+    if (!authReady || !isAdmin) {
+      setPendingBookingsCount(0);
+      setLatestNewBooking(null);
+      return;
+    }
+
+    const knownPendingIds = new Set<string>();
+    let initialSnapshotProcessed = false;
+
+    const pendingQuery = query(
+      collection(db, 'bookings'),
+      where('status', '==', 'Pending'),
+      limit(50)
+    );
+
+    const unsubscribe = onSnapshot(
+      pendingQuery,
+      (snap) => {
+        const docs = snap.docs.map((d) => d.data() as BookingRecord);
+        setPendingBookingsCount(docs.length);
+
+        if (!initialSnapshotProcessed) {
+          for (const docItem of docs) {
+            knownPendingIds.add(docItem.id);
+          }
+          initialSnapshotProcessed = true;
+          return;
+        }
+
+        const newlyAdded = docs.filter((docItem) => !knownPendingIds.has(docItem.id));
+        for (const docItem of docs) {
+          knownPendingIds.add(docItem.id);
+        }
+
+        if (newlyAdded.length > 0) {
+          const newest = newlyAdded[0];
+          setLatestNewBooking(newest);
+
+          if (soundAlertsRef.current) {
+            playBookingChime();
+          }
+
+          if (typeof window !== 'undefined' && 'Notification' in window) {
+            setBrowserNotifyPermission(Notification.permission);
+            if (Notification.permission === 'granted') {
+              try {
+                const notification = new Notification(
+                  `New SheeGlam Booking · ${newest.referenceCode}`,
+                  {
+                    body: `${newest.customerName} booked ${newest.serviceName} for ${newest.appointmentDate} at ${newest.appointmentTime}.`,
+                    tag: `sheeglam-booking-${newest.id}`,
+                  }
+                );
+                notification.onclick = () => {
+                  window.focus();
+                  notification.close();
+                };
+              } catch {
+                // Fallback gracefully to in-app alert banner if browser blocks Notification constructor
+              }
+            }
+          }
+        }
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'bookings');
+        } catch {
+          // Structured error logged by handleFirestoreError without crashing background listener
+        }
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [authReady, isAdmin]);
+
+  const dismissNewBookingAlert = useCallback(() => {
+    setLatestNewBooking(null);
+  }, []);
+
+  const requestBrowserNotifications = useCallback(async (): Promise<
+    NotificationPermission | 'unsupported'
+  > => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setBrowserNotifyPermission('unsupported');
+      return 'unsupported';
+    }
+    try {
+      const result = await Notification.requestPermission();
+      setBrowserNotifyPermission(result);
+      if (result === 'granted') {
+        playBookingChime();
+      }
+      return result;
+    } catch {
+      const current = getBrowserNotificationStatus();
+      setBrowserNotifyPermission(current);
+      return current;
+    }
+  }, []);
+
+  const toggleSoundAlerts = useCallback(() => {
+    setSoundAlertsEnabled((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(SOUND_PREF_KEY, String(next));
+        } catch {
+          // Ignore storage failure
+        }
+      }
+      if (next) {
+        playBookingChime();
+      }
+      return next;
+    });
+  }, []);
+
   const signInAdmin = useCallback(async () => {
     setAuthError(null);
     try {
@@ -163,6 +380,13 @@ export function SalonProvider({ children }: { children: React.ReactNode }) {
         calendarConnecting,
         connectGoogleCalendar,
         disconnectGoogleCalendar,
+        pendingBookingsCount,
+        latestNewBooking,
+        dismissNewBookingAlert,
+        browserNotifyPermission,
+        requestBrowserNotifications,
+        soundAlertsEnabled,
+        toggleSoundAlerts,
       }}
     >
       {children}

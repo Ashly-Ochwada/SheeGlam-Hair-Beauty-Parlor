@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   runTransaction,
@@ -24,6 +25,7 @@ import {
   AvailabilitySlot,
   BookingRecord,
   BookingStatus,
+  BookingTrackerRecord,
   GalleryItem,
   SALON_TIMEZONE,
   SalonSettings,
@@ -40,7 +42,34 @@ import {
   getWeekdayKey,
   timeToMinutes,
 } from './timeUtils';
-import { whatsappService } from './whatsappService';
+import { normalizeKenyaPhone, whatsappService } from './whatsappService';
+
+export function normalizeReferenceCode(rawRef: string): string {
+  return (rawRef || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+export async function computeBookingTrackerId(
+  referenceCode: string,
+  phone: string
+): Promise<string> {
+  const normRef = normalizeReferenceCode(referenceCode);
+  const normPhone = normalizeKenyaPhone(phone);
+  if (!normRef || !/^SG-[A-Z0-9]{6,10}$/.test(normRef)) {
+    throw new Error('Please enter a valid booking reference (e.g., SG-XXXXXX).');
+  }
+  if (!normPhone || normPhone.length < 7) {
+    throw new Error('Please enter the phone number used when booking.');
+  }
+  const cryptoObj = globalThis.crypto;
+  if (!cryptoObj?.subtle) {
+    throw new Error('Secure verification is unavailable in this browser.');
+  }
+  const encoded = new TextEncoder().encode(`${normRef}:${normPhone}`);
+  const hashBuffer = await cryptoObj.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 export function makeSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -94,11 +123,12 @@ function normalizeLocalImagePath(url?: string): string {
   if (url.startsWith('/src/assets/images/')) {
     return `/images/${url.slice('/src/assets/images/'.length)}`;
   }
-  if (url.startsWith('/assets/aistudio/')) {
-    return `/images/${url.slice('/assets/aistudio/'.length)}`;
-  }
   return url;
 }
+
+const LEGACY_NAILS_PLACEHOLDER_IMAGE = '/images/service_nails_manicure_1797091489636.jpg';
+const LEGACY_HAIR_PLACEHOLDER_IMAGE = '/images/service_hair_braids_1797091488665.jpg';
+const LEGACY_HAIR_EDITORIAL_IMAGE = '/images/hero_editorial_beauty_1797110652945.jpg';
 
 export async function fetchPublicCatalog(): Promise<{
   services: ServiceCategory[];
@@ -126,25 +156,59 @@ export async function fetchPublicCatalog(): Promise<{
         .map((d) => {
           const item = d.data() as ServiceCategory;
           const fallback = DEFAULT_SERVICES.find((s) => s.id === item.id);
-          const mergedTreatments = (item.treatments || []).map((t) => {
-            if (typeof t.durationMinutes === 'number' && t.durationMinutes > 0) {
-              return t;
-            }
-            const fallbackTreatment = fallback?.treatments.find(
-              (ft) =>
-                ft.id === t.id ||
-                ft.name.trim().toLowerCase() === t.name.trim().toLowerCase()
-            );
-            return fallbackTreatment?.durationMinutes
-              ? { ...t, durationMinutes: fallbackTreatment.durationMinutes }
-              : t;
-          });
+          const rawTreatments = item.treatments || [];
+          const hasAnyPricedTreatment = rawTreatments.some(
+            (t) => typeof t.priceKes === 'number' && t.priceKes > 0
+          );
+          const shouldUpgradeUnpricedCatalog =
+            fallback &&
+            ['nails', 'waxing', 'dreadlocks', 'facials'].includes(item.id) &&
+            !hasAnyPricedTreatment;
+
+          const mergedTreatments = shouldUpgradeUnpricedCatalog
+            ? fallback.treatments
+            : rawTreatments.map((t) => {
+                if (typeof t.durationMinutes === 'number' && t.durationMinutes > 0) {
+                  return t;
+                }
+                const fallbackTreatment = fallback?.treatments.find(
+                  (ft) =>
+                    ft.id === t.id ||
+                    ft.name.trim().toLowerCase() === t.name.trim().toLowerCase()
+                );
+                return fallbackTreatment?.durationMinutes
+                  ? { ...t, durationMinutes: fallbackTreatment.durationMinutes }
+                  : t;
+              });
+          const normalizedCover = normalizeLocalImagePath(item.coverImage);
+          let coverImage = normalizedCover;
+          if (
+            item.id === 'nails' &&
+            (!normalizedCover || normalizedCover === LEGACY_NAILS_PLACEHOLDER_IMAGE) &&
+            fallback?.coverImage
+          ) {
+            coverImage = fallback.coverImage;
+          } else if (
+            item.id === 'hair' &&
+            (!normalizedCover || normalizedCover === LEGACY_HAIR_PLACEHOLDER_IMAGE) &&
+            fallback?.coverImage
+          ) {
+            coverImage = fallback.coverImage;
+          }
           return {
             ...item,
+            tagline:
+              shouldUpgradeUnpricedCatalog && item.id === 'waxing' && fallback
+                ? fallback.tagline
+                : item.tagline,
+            description:
+              shouldUpgradeUnpricedCatalog && item.id === 'waxing' && fallback
+                ? fallback.description
+                : item.description,
             treatments: mergedTreatments,
             defaultDurationMinutes:
               item.defaultDurationMinutes ?? fallback?.defaultDurationMinutes ?? 60,
-            coverImage: normalizeLocalImagePath(item.coverImage),
+            coverImage,
           };
         })
         .sort((a, b) => a.displayOrder - b.displayOrder);
@@ -162,16 +226,59 @@ export async function fetchPublicCatalog(): Promise<{
     }
 
     if (!gallerySnap.empty) {
-      gallery = gallerySnap.docs.map((d) => {
+      const dbGallery = gallerySnap.docs.map((d) => {
         const item = d.data() as GalleryItem;
+        const normalizedImage = normalizeLocalImagePath(item.imageUrl);
+        if (
+          item.id === 'gal-nails-1' &&
+          normalizedImage === LEGACY_NAILS_PLACEHOLDER_IMAGE
+        ) {
+          const replacement = DEFAULT_GALLERY.find((g) => g.id === 'gal-nails-1');
+          if (replacement) return replacement;
+        }
+        if (
+          (item.id === 'gal-braids-1' && normalizedImage === LEGACY_HAIR_PLACEHOLDER_IMAGE) ||
+          (item.id === 'gal-hair-1' && normalizedImage === LEGACY_HAIR_EDITORIAL_IMAGE)
+        ) {
+          const replacement = DEFAULT_GALLERY.find((g) => g.id === item.id);
+          if (replacement) return replacement;
+        }
         return {
           ...item,
-          imageUrl: normalizeLocalImagePath(item.imageUrl),
+          imageUrl: normalizedImage,
           beforeImageUrl: item.beforeImageUrl
             ? normalizeLocalImagePath(item.beforeImageUrl)
             : undefined,
         };
       });
+
+      const hasCuratedNailGallery = dbGallery.some(
+        (g) => (g.category === 'Nail designs' || g.category === 'Pedicures') && !g.isPlaceholder
+      );
+      const hasCuratedHairGallery = dbGallery.some(
+        (g) =>
+          (g.category === 'Braids' || g.category === 'Hairstyles' || g.category === 'Hair installations') &&
+          !g.isPlaceholder
+      );
+
+      let mergedGallery = [...dbGallery];
+      if (!hasCuratedNailGallery) {
+        const existingIds = new Set(mergedGallery.map((g) => g.id));
+        const defaultNailItems = DEFAULT_GALLERY.filter(
+          (g) => g.category === 'Nail designs' && !existingIds.has(g.id)
+        );
+        mergedGallery = [...mergedGallery, ...defaultNailItems];
+      }
+      if (!hasCuratedHairGallery) {
+        const existingIds = new Set(mergedGallery.map((g) => g.id));
+        const defaultHairItems = DEFAULT_GALLERY.filter(
+          (g) =>
+            (g.category === 'Braids' || g.category === 'Hairstyles') &&
+            !existingIds.has(g.id)
+        );
+        mergedGallery = [...mergedGallery, ...defaultHairItems];
+      }
+      gallery = mergedGallery;
     }
 
     if (settingsSnap.exists()) {
@@ -344,6 +451,7 @@ export async function submitBookingRequest(
   }
 
   let committedSlotIds: string[] = [];
+  const trackerId = await computeBookingTrackerId(referenceCode, customerPhone);
 
   try {
     await runTransaction(db, async (tx) => {
@@ -412,6 +520,29 @@ export async function submitBookingRequest(
 
       tx.set(doc(db, 'bookings', bookingId), bookingPayload);
 
+      const trackerPayload: Record<string, unknown> = {
+        id: trackerId,
+        bookingId,
+        referenceCode,
+        customerName,
+        serviceName: input.serviceName.slice(0, 80),
+        treatmentSummary: (treatmentSummary || input.serviceName).slice(
+          0,
+          VALIDATION_BOUNDS.treatmentSummaryMax
+        ),
+        priceDisplay: input.priceDisplay.slice(0, 80),
+        appointmentDate: input.appointmentDate,
+        appointmentTime: input.appointmentTime,
+        durationMinutes,
+        endTime,
+        timezone: SALON_TIMEZONE,
+        preferredStaffName: input.preferredStaffName.slice(0, 80),
+        status: 'Pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      tx.set(doc(db, 'bookingTrackers', trackerId), trackerPayload);
+
       bucketTimes.forEach((bucketTime, idx) => {
         const sId = committedSlotIds[idx];
         tx.set(doc(db, 'availabilitySlots', sId), {
@@ -452,33 +583,38 @@ export async function submitBookingRequest(
 
   const whatsappMessage = decodeURIComponent(businessWa.url.split('?text=')[1] || '');
 
-  const notifyRes = await fetch('/api/notifications/booking-created', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      referenceCode,
-      serviceName: input.serviceName,
-      treatmentSummary,
-      appointmentDate: input.appointmentDate,
-      appointmentTime: input.appointmentTime,
-      customerName,
-      customerPhone,
-      customerEmail,
-      businessWhatsAppNumber: activeSettings.whatsappNumber,
-    }),
-  }).catch(() => null);
-
   let channels = {
     emailAdmin: 'not_configured',
     emailCustomer: 'not_configured',
-    whatsappAdmin: 'not_configured',
+    whatsappAdmin: 'click_to_chat',
   };
 
-  if (notifyRes && notifyRes.ok) {
-    const data = (await notifyRes.json()) as {
-      channels?: typeof channels;
-    };
-    if (data.channels) channels = data.channels;
+  try {
+    const notifyRes = await fetch('/api/notifications/booking-created', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        referenceCode,
+        serviceName: input.serviceName,
+        treatmentSummary,
+        appointmentDate: input.appointmentDate,
+        appointmentTime: input.appointmentTime,
+        customerName,
+        customerPhone,
+        customerEmail,
+        businessWhatsAppNumber: activeSettings.whatsappNumber,
+      }),
+    });
+
+    const contentType = notifyRes.headers.get('content-type') || '';
+    if (notifyRes.ok && contentType.includes('application/json')) {
+      const data = (await notifyRes.json()) as {
+        channels?: typeof channels;
+      };
+      if (data?.channels) channels = data.channels;
+    }
+  } catch {
+    // Zero-API fallback: booking is already saved in Firestore and triggers real-time admin alerts + WhatsApp handoff.
   }
 
   const createdBooking: BookingRecord = {
@@ -562,6 +698,52 @@ export async function fetchAllBookingsForAdmin(): Promise<BookingRecord[]> {
   }
 }
 
+export function subscribeToAdminBookings(
+  onData: (bookings: BookingRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = 'bookings';
+  const q = query(collection(db, path), orderBy('appointmentDate', 'desc'), limit(250));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as BookingRecord));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (err) {
+        if (onError) {
+          onError(err instanceof Error ? err : new Error('Unable to sync bookings.'));
+        }
+      }
+    }
+  );
+}
+
+export function subscribeToBookingTrackerById(
+  trackerId: string,
+  onData: (tracker: BookingTrackerRecord | null) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = `bookingTrackers/${trackerId}`;
+  return onSnapshot(
+    doc(db, 'bookingTrackers', trackerId),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as BookingTrackerRecord) : null);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (err) {
+        if (onError) {
+          onError(err instanceof Error ? err : new Error('Unable to check booking status.'));
+        }
+      }
+    }
+  );
+}
+
 export async function updateBookingStatusAsAdmin(params: {
   booking: BookingRecord;
   nextStatus: BookingStatus;
@@ -632,18 +814,40 @@ export async function updateBookingStatusAsAdmin(params: {
         );
 
   const bookingRef = doc(db, 'bookings', booking.id);
+  const trackerId = await computeBookingTrackerId(booking.referenceCode, booking.customerPhone);
+  const trackerRef = doc(db, 'bookingTrackers', trackerId);
   let nextSlotIds: string[] = [];
+  let recordedConfirmedAt: unknown = booking.confirmedAt;
+  let recordedCancelledAt: unknown = booking.cancelledAt;
 
   try {
     await runTransaction(db, async (tx) => {
-      const bookingSnap = await tx.get(bookingRef);
+      const [bookingSnap, trackerSnap, ...oldSlotSnaps] = await Promise.all([
+        tx.get(bookingRef),
+        tx.get(trackerRef),
+        ...oldSlotIds.map((id) => tx.get(doc(db, 'availabilitySlots', id))),
+      ]);
       if (!bookingSnap.exists()) {
         throw new Error('Booking record could not be found.');
       }
 
-      const oldSlotSnaps = await Promise.all(
-        oldSlotIds.map((id) => tx.get(doc(db, 'availabilitySlots', id)))
-      );
+      const existingBooking = bookingSnap.data() as BookingRecord;
+
+      // Guard against duplicate accidental Confirm / Cancel when status & details are unchanged
+      const hasScheduleOrStaffOrNotesChange =
+        targetDate !== existingBooking.appointmentDate ||
+        targetTime !== existingBooking.appointmentTime ||
+        durationMinutes !== (existingBooking.durationMinutes || 60) ||
+        (requestedStaffId && requestedStaffId !== 'any' && requestedStaffId !== existingBooking.assignedStaffId) ||
+        (typeof adminNotes === 'string' && adminNotes.trim() !== (existingBooking.adminNotes || '').trim());
+
+      if (
+        (nextStatus === 'Confirmed' || nextStatus === 'Cancelled') &&
+        existingBooking.status === nextStatus &&
+        !hasScheduleOrStaffOrNotesChange
+      ) {
+        throw new Error(`DUPLICATE: This appointment is already ${nextStatus}.`);
+      }
 
       let chosenStaffForSlots = '';
       if (!shouldReleaseSlot) {
@@ -735,11 +939,72 @@ export async function updateBookingStatusAsAdmin(params: {
         updatePayload.adminNotes = adminNotes.trim().slice(0, VALIDATION_BOUNDS.notesMax);
       }
 
+      const nowIso = new Date().toISOString();
+      if (nextStatus === 'Confirmed' && (existingBooking.status !== 'Confirmed' || !existingBooking.confirmedAt)) {
+        updatePayload.confirmedAt = serverTimestamp();
+        recordedConfirmedAt = nowIso;
+      } else if (existingBooking.confirmedAt) {
+        recordedConfirmedAt = existingBooking.confirmedAt;
+      }
+
+      if (nextStatus === 'Cancelled' && (existingBooking.status !== 'Cancelled' || !existingBooking.cancelledAt)) {
+        updatePayload.cancelledAt = serverTimestamp();
+        recordedCancelledAt = nowIso;
+      } else if (existingBooking.cancelledAt) {
+        recordedCancelledAt = existingBooking.cancelledAt;
+      }
+
       tx.update(bookingRef, updatePayload);
+
+      const trackerStatusPayload: Record<string, unknown> = {
+        status: nextStatus,
+        appointmentDate: targetDate,
+        appointmentTime: targetTime,
+        durationMinutes,
+        endTime,
+        timezone: SALON_TIMEZONE,
+        updatedAt: serverTimestamp(),
+      };
+      if (requestedStaffId && requestedStaffId !== 'any') {
+        trackerStatusPayload.assignedStaffName = requestedStaffName.slice(0, 80);
+      }
+      if (updatePayload.confirmedAt) {
+        trackerStatusPayload.confirmedAt = updatePayload.confirmedAt;
+      } else if (existingBooking.confirmedAt) {
+        trackerStatusPayload.confirmedAt = existingBooking.confirmedAt;
+      }
+      if (updatePayload.cancelledAt) {
+        trackerStatusPayload.cancelledAt = updatePayload.cancelledAt;
+      } else if (existingBooking.cancelledAt) {
+        trackerStatusPayload.cancelledAt = existingBooking.cancelledAt;
+      }
+
+      if (trackerSnap.exists()) {
+        tx.update(trackerRef, trackerStatusPayload);
+      } else {
+        tx.set(trackerRef, {
+          id: trackerId,
+          bookingId: existingBooking.id,
+          referenceCode: existingBooking.referenceCode,
+          customerName: existingBooking.customerName.slice(0, VALIDATION_BOUNDS.customerNameMax),
+          serviceName: existingBooking.serviceName.slice(0, 80),
+          treatmentSummary: existingBooking.treatmentSummary.slice(
+            0,
+            VALIDATION_BOUNDS.treatmentSummaryMax
+          ),
+          priceDisplay: (existingBooking.priceDisplay || 'Price upon consultation').slice(0, 80),
+          preferredStaffName: existingBooking.preferredStaffName.slice(0, 80),
+          ...trackerStatusPayload,
+          createdAt: serverTimestamp(),
+        });
+      }
     });
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('CONFLICT:')) {
       throw new Error(error.message.replace(/^CONFLICT:\s*/, ''));
+    }
+    if (error instanceof Error && error.message.startsWith('DUPLICATE:')) {
+      throw new Error(error.message.replace(/^DUPLICATE:\s*/, ''));
     }
     handleFirestoreError(error, OperationType.UPDATE, `bookings/${booking.id}`);
   }
@@ -754,6 +1019,8 @@ export async function updateBookingStatusAsAdmin(params: {
     timezone: SALON_TIMEZONE,
     slotId: nextSlotIds[0] || '',
     slotIds: nextSlotIds,
+    ...(recordedConfirmedAt ? { confirmedAt: recordedConfirmedAt } : {}),
+    ...(recordedCancelledAt ? { cancelledAt: recordedCancelledAt } : {}),
     ...(requestedStaffId && requestedStaffId !== 'any'
       ? { assignedStaffId: requestedStaffId, assignedStaffName: requestedStaffName.slice(0, 80) }
       : {}),

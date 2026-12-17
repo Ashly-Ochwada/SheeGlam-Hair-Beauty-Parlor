@@ -8,9 +8,11 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  Copy,
   Link2,
   Loader2,
   MessageCircle,
+  Search,
   Trash2,
   UserCheck,
 } from 'lucide-react';
@@ -163,6 +165,7 @@ export function BookAppointmentPage() {
   const [stepError, setStepError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [confirmedResult, setConfirmedResult] = useState<CreateBookingResult | null>(null);
+  const [copiedWaMessage, setCopiedWaMessage] = useState(false);
 
   const selectedService = useMemo(
     () => activeServices.find((s) => s.id === selectedServiceId) || activeServices[0],
@@ -627,9 +630,18 @@ export function BookAppointmentPage() {
 
   // SUCCESS SCREEN (Explicit Pending Confirmation Messaging + Open in WhatsApp)
   if (confirmedResult) {
-    const { booking, whatsappUrl, channels } = confirmedResult;
+    const { booking, whatsappUrl, whatsappMessage, channels } = confirmedResult;
     const endTimeDisplay =
       booking.endTime || computeEndTime(booking.appointmentTime, booking.durationMinutes || 60);
+    const handleCopyDetails = async () => {
+      try {
+        await navigator.clipboard.writeText(whatsappMessage);
+        setCopiedWaMessage(true);
+        setTimeout(() => setCopiedWaMessage(false), 2500);
+      } catch {
+        // Ignore clipboard errors if blocked by browser permissions
+      }
+    };
     return (
       <div className="bg-[#FFF3F7] min-h-screen py-16 px-4">
         <PageMeta
@@ -641,18 +653,38 @@ export function BookAppointmentPage() {
             <Check className="w-6 h-6" />
           </div>
           <p className="text-xs uppercase tracking-[0.22em] text-[#D4AF37] font-semibold mb-2">
-            Booking Reference · <span className="font-mono">{booking.referenceCode}</span>
+            Booking Request Received
           </p>
-          <h1 className="font-display text-4xl sm:text-5xl font-semibold text-[#080808] mb-3">
+          <h1 className="font-display text-4xl sm:text-5xl font-semibold text-[#080808] mb-4">
             Thank You, {booking.customerName}
           </h1>
+          <div className="bg-[#080808] text-white p-5 mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-[11px] uppercase tracking-[0.2em] text-[#D4AF37] font-semibold mb-1">
+                Your Booking Reference Number
+              </p>
+              <p className="font-mono text-2xl sm:text-3xl font-bold tracking-wider text-white">
+                {booking.referenceCode}
+              </p>
+              <p className="text-xs text-neutral-300 mt-1">
+                Keep this reference number and your booking phone number to track your status in real time.
+              </p>
+            </div>
+            <Link
+              to={`/track?ref=${encodeURIComponent(booking.referenceCode)}`}
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 bg-[#FF2D7A] hover:bg-white hover:text-[#080808] text-white text-xs font-semibold uppercase tracking-[0.14em] transition-colors shrink-0"
+            >
+              <Search className="w-4 h-4" aria-hidden="true" />
+              <span>Track My Booking</span>
+            </Link>
+          </div>
           <div className="bg-[#FFF3F7] border border-[#FF2D7A] p-4 mb-6">
             <p className="text-xs uppercase tracking-[0.16em] font-semibold text-[#FF2D7A] mb-1">
-              Status: PENDING APPROVAL
+              Status: PENDING CONFIRMATION
             </p>
             <p className="text-sm text-[#080808] leading-relaxed">
               {settings.bookingConfirmationNotice ||
-                'Your appointment request has been received and is NOT confirmed until our SheeGlam studio team reviews and approves your time slot.'}
+                'Your appointment request has been received and is awaiting confirmation from our SheeGlam team.'}
             </p>
           </div>
 
@@ -702,11 +734,11 @@ export function BookAppointmentPage() {
             <p className="font-semibold text-[#080808]">Next Steps</p>
             <p>
               {channels.emailCustomer === 'sent'
-                ? 'A copy of your pending request has been emailed to you.'
-                : 'Your request is saved securely in our system. Tap "Open in WhatsApp" below to send your booking details directly to our front desk.'}
+                ? 'Your booking request is live on our studio desk and a copy has been emailed to you.'
+                : 'Your booking request is saved and visible on our studio desk immediately. Tap "Send Booking on WhatsApp" below to notify our front desk directly on WhatsApp.'}
             </p>
             <p className="text-neutral-600">
-              Note: Opening WhatsApp pre-fills your booking message and requires you to tap Send inside WhatsApp.
+              Opening WhatsApp pre-fills your booking details so you can tap Send in one step.
             </p>
             <p>
               Location: {settings.address} · Tel:{' '}
@@ -724,8 +756,27 @@ export function BookAppointmentPage() {
               className="inline-flex items-center justify-center gap-2 px-6 py-4 bg-[#FF2D7A] hover:bg-[#080808] text-white text-xs font-semibold uppercase tracking-[0.14em] transition-colors"
             >
               <MessageCircle className="w-4 h-4" aria-hidden="true" />
-              <span>Open in WhatsApp</span>
+              <span>Send Booking on WhatsApp</span>
             </a>
+            <button
+              type="button"
+              onClick={() => {
+                void handleCopyDetails();
+              }}
+              className="inline-flex items-center justify-center gap-2 px-5 py-4 border border-black/15 hover:border-[#080808] text-[#080808] text-xs font-semibold uppercase tracking-[0.14em] transition-colors"
+            >
+              {copiedWaMessage ? (
+                <>
+                  <Check className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                  <span>Copied Details</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-4 h-4" aria-hidden="true" />
+                  <span>Copy Details</span>
+                </>
+              )}
+            </button>
             <Link
               to="/"
               className="inline-flex items-center justify-center px-6 py-4 border border-black/15 hover:border-[#080808] text-[#080808] text-xs font-semibold uppercase tracking-[0.14em] transition-colors"
@@ -1404,20 +1455,32 @@ export function BookAppointmentPage() {
                         Dreadlock Service Needed
                       </p>
                       <div className="divide-y divide-black/10 border border-black/15">
-                        {DREADLOCK_NEEDS.map((need) => {
-                          const active = dreadlockNeed === need;
-                          const matched = selectedService.treatments.find((t) => t.name === need);
+                        {[
+                          ...(selectedService.treatments.length > 0
+                            ? selectedService.treatments
+                            : DREADLOCK_NEEDS.filter((n) => n !== 'Other').map((name) => ({
+                                id: name,
+                                name,
+                                priceKes: null as number | null,
+                                priceLabel: 'Price upon consultation',
+                              }))),
+                          {
+                            id: 'loc-other',
+                            name: 'Other',
+                            priceKes: null as number | null,
+                            priceLabel: 'Custom',
+                          },
+                        ].map((item) => {
+                          const active = dreadlockNeed === item.name;
                           const priceText =
-                            matched && typeof matched.priceKes === 'number'
-                              ? matched.priceLabel || `KES ${matched.priceKes.toLocaleString()}`
-                              : need === 'Other'
-                              ? 'Custom'
-                              : 'Price upon consultation';
+                            typeof item.priceKes === 'number'
+                              ? item.priceLabel || `KES ${item.priceKes.toLocaleString()}`
+                              : item.priceLabel || 'Price upon consultation';
                           return (
                             <button
-                              key={need}
+                              key={item.id}
                               type="button"
-                              onClick={() => setDreadlockNeed(need)}
+                              onClick={() => setDreadlockNeed(item.name)}
                               className={`w-full min-h-[52px] px-5 py-3 flex items-center justify-between gap-4 text-left text-sm font-medium transition-colors ${
                                 active
                                   ? 'bg-[#FFF3F7] text-[#080808]'
@@ -1434,7 +1497,7 @@ export function BookAppointmentPage() {
                                 >
                                   {active && <Check className="w-3 h-3" />}
                                 </span>
-                                <span>{need}</span>
+                                <span>{item.name}</span>
                               </span>
                               <span className="font-mono text-xs tabular-nums font-semibold text-[#080808] shrink-0">
                                 {priceText}

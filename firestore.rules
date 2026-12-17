@@ -143,7 +143,7 @@ service cloud.firestore {
           'assignedStaffId', 'assignedStaffName', 'customerName', 'customerPhone',
           'customerEmail', 'notes', 'status', 'adminNotes', 'slotId', 'slotIds',
           'googleCalendarEventId', 'googleCalendarId', 'googleCalendarSyncedAt', 'googleCalendarSyncError',
-          'createdAt', 'updatedAt'
+          'confirmedAt', 'cancelledAt', 'createdAt', 'updatedAt'
         ]) &&
         data.id == bookingId &&
         isValidId(data.id) &&
@@ -178,6 +178,44 @@ service cloud.firestore {
         (!data.keys().hasAny(['googleCalendarId']) || (data.googleCalendarId is string && data.googleCalendarId.size() <= 256)) &&
         (!data.keys().hasAny(['googleCalendarSyncedAt']) || (data.googleCalendarSyncedAt is string && data.googleCalendarSyncedAt.size() <= 64)) &&
         (!data.keys().hasAny(['googleCalendarSyncError']) || (data.googleCalendarSyncError is string && data.googleCalendarSyncError.size() <= 300)) &&
+        (!data.keys().hasAny(['confirmedAt']) || data.confirmedAt is timestamp) &&
+        (!data.keys().hasAny(['cancelledAt']) || data.cancelledAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBookingTracker(data, trackerId) {
+      return data.keys().hasAll([
+          'id', 'bookingId', 'referenceCode', 'customerName', 'serviceName',
+          'treatmentSummary', 'appointmentDate', 'appointmentTime',
+          'preferredStaffName', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'bookingId', 'referenceCode', 'customerName', 'serviceName',
+          'treatmentSummary', 'priceDisplay', 'appointmentDate', 'appointmentTime',
+          'durationMinutes', 'endTime', 'timezone',
+          'preferredStaffName', 'assignedStaffName', 'status',
+          'confirmedAt', 'cancelledAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == trackerId &&
+        trackerId is string && trackerId.size() == 64 && trackerId.matches('^[a-f0-9]{64}$') &&
+        isValidId(data.bookingId) && data.bookingId.size() <= 64 &&
+        data.referenceCode is string && data.referenceCode.size() >= 6 && data.referenceCode.size() <= 16 &&
+        data.referenceCode.matches('^SG-[A-Z0-9]{6,10}$') &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100 &&
+        data.serviceName is string && data.serviceName.size() >= 2 && data.serviceName.size() <= 80 &&
+        data.treatmentSummary is string && data.treatmentSummary.size() >= 2 && data.treatmentSummary.size() <= 300 &&
+        (!data.keys().hasAny(['priceDisplay']) || (data.priceDisplay is string && data.priceDisplay.size() <= 80)) &&
+        data.appointmentDate is string && data.appointmentDate.size() == 10 && data.appointmentDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.appointmentTime is string && data.appointmentTime.size() == 5 && data.appointmentTime.matches('^[0-9]{2}:[0-9]{2}$') &&
+        (!data.keys().hasAny(['durationMinutes']) || ((data.durationMinutes is int || data.durationMinutes is float) && data.durationMinutes >= 15 && data.durationMinutes <= 480)) &&
+        (!data.keys().hasAny(['endTime']) || (data.endTime is string && data.endTime.size() == 5 && data.endTime.matches('^[0-9]{2}:[0-9]{2}$'))) &&
+        (!data.keys().hasAny(['timezone']) || (data.timezone is string && data.timezone.size() <= 40)) &&
+        data.preferredStaffName is string && data.preferredStaffName.size() >= 2 && data.preferredStaffName.size() <= 80 &&
+        (!data.keys().hasAny(['assignedStaffName']) || (data.assignedStaffName is string && data.assignedStaffName.size() <= 80)) &&
+        data.status in ['Pending', 'Confirmed', 'Completed', 'Cancelled', 'Rejected'] &&
+        (!data.keys().hasAny(['confirmedAt']) || data.confirmedAt is timestamp) &&
+        (!data.keys().hasAny(['cancelledAt']) || data.cancelledAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -263,6 +301,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         !incoming().keys().hasAny([
           'adminNotes', 'assignedStaffId', 'assignedStaffName',
+          'confirmedAt', 'cancelledAt',
           'googleCalendarEventId', 'googleCalendarId', 'googleCalendarSyncedAt', 'googleCalendarSyncError'
         ]) &&
         incoming().keys().hasAll(['slotIds']) &&
@@ -280,6 +319,39 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(bookingId);
+    }
+
+    // Two-factor customer status tracker (SHA-256 of referenceCode:normalizedPhone; zero PII; never listable)
+    match /bookingTrackers/{trackerId} {
+      allow get: if isValidId(trackerId) && trackerId.size() == 64 && trackerId.matches('^[a-f0-9]{64}$');
+      allow list: if false;
+      allow create: if (
+          isValidId(trackerId) &&
+          isValidBookingTracker(incoming(), trackerId) &&
+          !exists(/databases/$(database)/documents/bookingTrackers/$(trackerId)) &&
+          incoming().status == 'Pending' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          !incoming().keys().hasAny(['confirmedAt', 'cancelledAt', 'assignedStaffName']) &&
+          existsAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)) &&
+          getAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.referenceCode == incoming().referenceCode &&
+          getAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.createdAt == request.time
+        ) || (
+          isAdmin() &&
+          isValidId(trackerId) &&
+          isValidBookingTracker(incoming(), trackerId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time
+        );
+      allow update: if isAdmin() &&
+        isValidId(trackerId) &&
+        isValidBookingTracker(incoming(), trackerId) &&
+        incoming().id == existing().id &&
+        incoming().bookingId == existing().bookingId &&
+        incoming().referenceCode == existing().referenceCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(trackerId);
     }
 
     // Availability slots (zero PII, prevents double-booking)

@@ -158,3 +158,31 @@ export function formatDurationLabel(minutes?: number): string {
   if (rem === 0) return `${hrs} hr${hrs > 1 ? 's' : ''}`;
   return `${hrs} hr${hrs > 1 ? 's' : ''} ${rem} min`;
 }
+
+export function formatTimestampNairobi(value: unknown): string {
+  if (!value) return '';
+  let date: Date | null = null;
+  if (value instanceof Date) {
+    date = value;
+  } else if (typeof value === 'string' || typeof value === 'number') {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) date = parsed;
+  } else if (typeof value === 'object' && value !== null) {
+    const maybeTs = value as { toDate?: () => Date; seconds?: number };
+    if (typeof maybeTs.toDate === 'function') {
+      date = maybeTs.toDate();
+    } else if (typeof maybeTs.seconds === 'number') {
+      date = new Date(maybeTs.seconds * 1000);
+    }
+  }
+  if (!date || Number.isNaN(date.getTime())) return '';
+  return `${date.toLocaleString('en-KE', {
+    timeZone: SALON_TIMEZONE,
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })} EAT`;
+}

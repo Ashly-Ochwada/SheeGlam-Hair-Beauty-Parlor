@@ -70,6 +70,11 @@ export function Footer() {
                 </Link>
               </li>
               <li>
+                <Link to="/track" className="hover:text-white transition-colors">
+                  Track My Booking
+                </Link>
+              </li>
+              <li>
                 <Link to="/about" className="hover:text-white transition-colors">
                   About SheeGlam
                 </Link>

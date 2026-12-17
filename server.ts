@@ -1,16 +1,39 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import dotenv from 'dotenv';
 
 dotenv.config();
 
-const PORT = 3000;
+function resolvePort(): number {
+  const portFlagIndex = process.argv.findIndex(
+    (arg) => arg === '--port' || arg.startsWith('--port=')
+  );
+  if (portFlagIndex !== -1) {
+    const flag = process.argv[portFlagIndex];
+    const rawValue = flag.startsWith('--port=')
+      ? flag.slice('--port='.length)
+      : process.argv[portFlagIndex + 1];
+    const cliPort = Number(rawValue);
+    if (Number.isInteger(cliPort) && cliPort > 0 && cliPort <= 65535) {
+      return cliPort;
+    }
+  }
+  const envPort = Number(process.env.PORT);
+  if (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535) {
+    return envPort;
+  }
+  return 3000;
+}
+
+const PORT = resolvePort();
 const ROOT_DIR = process.cwd();
 
 interface FirebaseAppletConfig {
   apiKey?: string;
   projectId?: string;
+  authDomain?: string;
   firestoreDatabaseId?: string;
 }
 
@@ -21,9 +44,26 @@ function loadFirebaseConfig(): FirebaseAppletConfig {
       return JSON.parse(fs.readFileSync(configPath, 'utf8')) as FirebaseAppletConfig;
     }
   } catch (err) {
-    console.error('Failed to read firebase-applet-config.json:', err);
+    console.error('Failed to read firebase-applet-config.json:', err instanceof Error ? err.message : 'Unknown error');
   }
   return {};
+}
+
+function tokenMatchesProject(idToken: string, projectId: string): boolean {
+  try {
+    const parts = idToken.split('.');
+    if (parts.length !== 3) return false;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      aud?: unknown;
+      iss?: unknown;
+    };
+    return (
+      payload.aud === projectId &&
+      payload.iss === `https://securetoken.google.com/${projectId}`
+    );
+  } catch {
+    return false;
+  }
 }
 
 const BOOTSTRAPPED_ADMIN_EMAILS = new Set(['ashlywochwada@gmail.com']);
@@ -34,7 +74,8 @@ async function verifyAdminBearerToken(authHeader: string | undefined): Promise<{
   if (!idToken || idToken.length > 4096) return null;
 
   const config = loadFirebaseConfig();
-  if (!config.apiKey) return null;
+  if (!config.apiKey || !config.projectId) return null;
+  if (!tokenMatchesProject(idToken, config.projectId)) return null;
 
   try {
     const res = await fetch(
@@ -301,11 +342,28 @@ async function startServer() {
     });
   });
 
-  if (process.env.NODE_ENV === 'production') {
+  // Return 404 JSON for unknown API endpoints instead of falling through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  const currentServerFile = fileURLToPath(import.meta.url);
+  const isCompiledServer = path.basename(currentServerFile) === 'server.js';
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    (isCompiledServer && process.env.NODE_ENV !== 'development');
+
+  if (isProduction) {
     const distDir = path.resolve(ROOT_DIR, 'dist');
+    const indexHtmlPath = path.join(distDir, 'index.html');
+    if (!fs.existsSync(indexHtmlPath)) {
+      throw new Error(
+        `Production frontend build not found at ${indexHtmlPath}. Run "npm run build" before starting the server.`
+      );
+    }
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get('*', (_req, res) => {
+      res.sendFile(indexHtmlPath);
     });
   } else {
     const { createServer: createViteServer } = await import('vite');

@@ -1,11 +1,32 @@
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function initDb() {
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        { experimentalAutoDetectLongPolling: true },
+        databaseId
+      );
+    } catch {
+      return getFirestore(app, databaseId);
+    }
+  }
+  return getFirestore(app, databaseId);
+}
+
+export const db = initDb();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
@@ -64,16 +85,40 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<boolean> {
-  try {
+  const attempt = async () => {
     await getDocFromServer(doc(db, 'test', 'connection'));
+  };
+
+  try {
+    await attempt();
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration. Firestore client is offline.');
-      return false;
+    const isOffline =
+      error instanceof Error && error.message.includes('the client is offline');
+    if (!isOffline) {
+      return true;
     }
-    return true;
+
+    // Retry once in case the initial WebChannel transport handshake was still settling
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    try {
+      await attempt();
+      return true;
+    } catch (retryError) {
+      if (
+        retryError instanceof Error &&
+        retryError.message.includes('the client is offline')
+      ) {
+        console.error(
+          'Please check your Firebase configuration. Firestore client is offline.'
+        );
+        return false;
+      }
+      return true;
+    }
   }
 }
 
-void testConnection();
+if (typeof window !== 'undefined') {
+  void testConnection();
+}
